@@ -1,0 +1,1150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ollama multi-agent</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/markdown-it/14.1.0/markdown-it.min.js"></script>
+    <style>
+        body { font-family: system-ui, sans-serif; margin: 20px; background: #f8f9fa; }
+        h1 { margin-bottom: 15px; }
+        .controls { display: flex; flex-wrap: wrap; gap: 15px; margin-bottom: 25px; }
+        .controls > div { min-width: 220px; }
+        label { font-weight: bold; display: block; margin-bottom: 6px; }
+        select, textarea, button { padding: 10px; font-size: 16px; border-radius: 6px; width: 100%; }
+        button { background: #007bff; color: white; border: none; cursor: pointer; }
+        button:hover { background: #0056b3; }
+        #refresh-btn { background: #28a745; }
+        #refresh-btn:hover { background: #218838; }
+        #send-btn { width: auto; min-width: 96px; }
+        #chat { height: 620px; overflow-y: auto; border: 1px solid #ddd; padding: 20px; background: white; border-radius: 10px; margin-bottom: 15px; }
+        .message { margin: 18px 0; padding: 16px 20px; border-radius: 12px; max-width: 90%; line-height: 1.55; }
+        .user { background: #cce5ff; margin-left: auto; }
+        .ai { background: #f1f1f1; }
+        .message.ai .md-body { overflow-x: auto; }
+        .message.ai .md-body > *:first-child { margin-top: 0; }
+        .message.ai .md-body > *:last-child { margin-bottom: 0; }
+        .md-code-block {
+            margin: 14px 0;
+            border-radius: 10px;
+            border: 1px solid #2a2a2a;
+            background: #1e1e1e;
+            overflow: hidden;
+            max-width: 100%;
+        }
+        .md-code-header {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding: 8px 12px;
+            background: #2d2d2d;
+            border-bottom: 1px solid #3d3d3d;
+        }
+        .md-code-header .md-code-lang { margin-right: auto; }
+        .md-code-lang {
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            color: #9cdcfe;
+            text-transform: lowercase;
+            font-family: ui-monospace, monospace;
+        }
+        .md-copy-btn {
+            width: auto !important;
+            min-width: 72px;
+            padding: 6px 12px !important;
+            font-size: 13px !important;
+            border-radius: 6px !important;
+            background: #3c3c3c !important;
+            color: #f0f0f0 !important;
+            flex-shrink: 0;
+        }
+        .md-copy-btn:hover { background: #505050 !important; }
+        .md-copy-btn.copied { background: #1f6b3a !important; }
+        .md-run-btn {
+            width: auto !important;
+            min-width: 72px;
+            padding: 6px 12px !important;
+            font-size: 13px !important;
+            border-radius: 6px !important;
+            background: #b45309 !important;
+            color: #fff !important;
+            flex-shrink: 0;
+        }
+        .md-run-btn:hover { background: #c2410c !important; }
+        .md-code-pre {
+            margin: 0;
+            padding: 14px 16px;
+            background: #1e1e1e;
+            color: #f8f8f2;
+            overflow-x: auto;
+            font-size: 14px;
+            line-height: 1.45;
+            border-radius: 0;
+        }
+        .md-code-pre code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            white-space: pre;
+            display: block;
+            width: max-content;
+            min-width: 100%;
+        }
+        .message.ai .md-body pre:not(.md-code-pre) {
+            background: #2d2d2d;
+            color: #f8f8f2;
+            padding: 14px;
+            border-radius: 8px;
+            overflow-x: auto;
+        }
+        .message.ai .md-body code:not(.md-code-pre code) {
+            background: #e8e8e8;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.92em;
+        }
+        .status { font-size: 14px; color: #555; margin-top: 10px; }
+        .trace-wrap { background: #fafafa; border: 1px solid #ddd; border-radius: 10px; padding: 12px 16px; }
+        .trace-header { font-size: 15px; margin-bottom: 14px; padding-bottom: 8px; border-bottom: 1px solid #ddd; }
+        .trace-step { margin: 16px 0; padding: 12px 14px; background: #fff; border-radius: 8px; border: 1px solid #e3e3e3; }
+        .trace-step-title { font-weight: 700; font-size: 14px; color: #333; margin-bottom: 10px; text-transform: capitalize; }
+        .thinking { background: #fff8e6; border: 1px solid #f0d090; padding: 10px; border-radius: 6px; font-size: 13px; white-space: pre-wrap; margin: 8px 0; max-height: 240px; overflow: auto; }
+        .raw-json { background: #1e1e1e; color: #d4d4d4; padding: 10px; border-radius: 6px; font-size: 12px; overflow: auto; max-height: 280px; margin-top: 8px; }
+        details { margin-top: 8px; font-size: 13px; }
+        summary { cursor: pointer; color: #0066cc; }
+        #exec-modal-overlay {
+            display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 1000;
+            align-items: center; justify-content: center; padding: 20px;
+        }
+        #exec-modal-overlay.open { display: flex; }
+        #exec-modal {
+            background: #fff; border-radius: 12px; max-width: 720px; width: 100%; max-height: 90vh;
+            overflow: auto; box-shadow: 0 8px 32px rgba(0,0,0,0.25); padding: 20px 22px;
+        }
+        #exec-modal h2 { margin: 0 0 12px; font-size: 1.15rem; }
+        #exec-modal .warn { color: #7c2d12; background: #ffedd5; padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; font-size: 14px; }
+        #exec-modal pre.code-preview {
+            background: #1e1e1e; color: #eee; padding: 12px; border-radius: 8px; font-size: 13px;
+            overflow: auto; max-height: 220px; white-space: pre-wrap; word-break: break-word;
+        }
+        #exec-modal .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
+        #exec-modal .modal-actions button { width: auto; min-width: 100px; }
+        #exec-modal .btn-cancel { background: #6c757d; }
+        #exec-modal .btn-cancel:hover { background: #5a6268; }
+        #exec-modal .exec-result { margin-top: 14px; font-size: 13px; }
+        #exec-modal .exec-result pre { background: #f4f4f4; padding: 10px; border-radius: 6px; overflow: auto; max-height: 200px; white-space: pre-wrap; }
+        .server-detected-python { margin-top: 14px; padding: 12px; background: #eef6ff; border: 1px solid #b6d4fe; border-radius: 8px; font-size: 14px; }
+        .run-block-followup-btn { width: auto !important; min-width: 200px; margin: 6px 8px 6px 0; background: #0d6efd !important; }
+        .run-block-followup-btn:hover { background: #0b5ed7 !important; }
+        .followup-bundle { margin-top: 10px; padding: 12px; background: #f0fff4; border: 1px solid #86efac; border-radius: 8px; }
+        .tab-bar { display: flex; gap: 8px; margin-bottom: 16px; }
+        .tab-btn { width: auto !important; min-width: 100px; padding: 10px 18px; background: #e9ecef; color: #222; border-radius: 8px; }
+        .tab-btn.active { background: #007bff; color: #fff; }
+        .tab-panel.hidden { display: none; }
+        .gitea-panel { margin: 18px 0; padding: 14px 16px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; }
+        .gitea-panel h2 { margin: 0 0 8px; font-size: 1.1rem; }
+        .gitea-panel input[type="text"] { box-sizing: border-box; }
+        #set-gitea-url, #set-gitea-token { box-sizing: border-box; }
+        .ollama-server-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+        .ollama-server-rm { width: auto !important; min-width: 40px; padding: 8px 12px !important; background: #dc3545 !important; }
+        .ollama-server-rm:hover { background: #bb2d3b !important; }
+        #add-ollama-server { width: auto !important; margin-bottom: 16px; background: #6c757d; }
+        #add-ollama-server:hover { background: #5c636a; }
+        .settings-models-grid { display: flex; flex-wrap: wrap; gap: 15px; margin: 18px 0; }
+        .settings-models-grid > div { min-width: 200px; flex: 1; }
+    </style>
+</head>
+<body>
+<div class="tab-bar" role="tablist">
+    <button type="button" class="tab-btn active" role="tab" data-tab="main" aria-selected="true">Chat</button>
+    <button type="button" class="tab-btn" role="tab" data-tab="settings" aria-selected="false">Settings</button>
+</div>
+
+<div id="panel-main" class="tab-panel">
+    <h1>Ollama multi-agent (router + specialists)</h1>
+    <p style="font-size:14px;color:#555;margin:0 0 16px;">Ollama servers and per-role models are configured on the <strong>Settings</strong> tab.</p>
+
+    <div class="gitea-panel">
+        <h2>Gitea (index into RAG)</h2>
+        <p style="font-size:14px;color:#444;margin:0 0 12px;line-height:1.45;">Load repositories from your Gitea server (configure URL + token under <strong>Settings</strong>). Summaries are written to the database for chat context. Ingest uses the <strong>Conversation</strong> model from <strong>Settings</strong> for per-file summaries.</p>
+        <div class="controls" style="align-items:flex-end;">
+            <div style="min-width:260px;">
+                <label>Repository</label>
+                <select id="gitea-repo"><option value="">— Select repo —</option></select>
+            </div>
+            <div style="min-width:140px;">
+                <label>Branch / ref</label>
+                <input id="gitea-ref" type="text" value="main" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;font-size:16px;"/>
+            </div>
+            <div style="flex:1;min-width:220px;">
+                <label>File (optional)</label>
+                <select id="gitea-file" size="4" style="height:auto;min-height:100px;"><option value="">(whole repo, or load files then pick one)</option></select>
+            </div>
+            <div><button type="button" id="gitea-load-repos" style="width:auto;background:#6c757d;">Refresh repos</button></div>
+            <div><button type="button" id="gitea-load-files" style="width:auto;background:#6c757d;">Load files</button></div>
+        </div>
+        <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;">
+            <button type="button" id="gitea-ingest-repo" style="width:auto;background:#198754;">Index entire repository</button>
+            <button type="button" id="gitea-ingest-file" style="width:auto;background:#0d6efd;">Index selected file</button>
+        </div>
+        <p id="gitea-status" class="status" style="margin-top:10px;">Gitea: idle</p>
+    </div>
+
+    <div id="chat"></div>
+
+    <div>
+        <textarea id="message-input" placeholder="Type your message... (Enter = Send, Shift+Enter or Alt+Enter = New line)" 
+                  rows="3" style="width: 78%; resize: vertical;"></textarea>
+        <button id="send-btn" type="button">Send</button>
+    </div>
+</div>
+
+<div id="panel-settings" class="tab-panel hidden" role="tabpanel" aria-hidden="true">
+    <h2>Settings</h2>
+    <p style="font-size:14px;color:#555;max-width:720px;line-height:1.5;">Saved to <code>backend/runtime_settings.json</code> (gitignored) and <strong>reloaded on every server start</strong>. Only <strong>non-empty</strong> environment variables <code>OLLAMA_BASE_URL</code> (replaces the entire server list with a single URL), <code>GITEA_BASE_URL</code>, and <code>GITEA_TOKEN</code> override the file; blank lines in <code>.env</code> will not wipe saved settings.</p>
+
+    <div style="max-width:900px;margin-top:20px;">
+        <h3 style="margin:0 0 10px;font-size:1.1rem;">Ollama servers</h3>
+        <p style="font-size:14px;color:#555;margin:0 0 10px;line-height:1.45;">One HTTP base URL per host (e.g. <code>http://192.168.1.30:11434</code>). Models are merged from every reachable server. Each dropdown entry is <code>host:port@model_name</code>. <strong>Click Save settings</strong> after you add or change URLs—<strong>Refresh models</strong> only loads what the backend has saved (until then, extra rows exist only in the browser).</p>
+        <div id="ollama-servers-wrap"></div>
+        <button type="button" id="add-ollama-server">+ Add server</button>
+
+        <h3 style="margin:24px 0 10px;font-size:1.1rem;">Models (per role)</h3>
+        <button id="refresh-btn" type="button">Refresh models from Ollama</button>
+        <p id="models-status" class="status" style="margin-top:10px;">Models not loaded yet.</p>
+        <div class="settings-models-grid">
+            <div>
+                <label>Router (intent)</label>
+                <select id="router-model"></select>
+            </div>
+            <div>
+                <label>Tool agent</label>
+                <select id="tool-model"></select>
+            </div>
+            <div>
+                <label>Code agent</label>
+                <select id="code-model"></select>
+            </div>
+            <div>
+                <label>Plan agent</label>
+                <select id="plan-model"></select>
+            </div>
+            <div>
+                <label>Conversation agent</label>
+                <select id="conversation-model"></select>
+            </div>
+        </div>
+
+        <h3 style="margin:28px 0 10px;font-size:1.1rem;">Timeouts (seconds)</h3>
+        <p style="font-size:14px;color:#555;margin:0 0 12px;line-height:1.45;">Ollama HTTP timeouts and Python subprocess limits. Values are clamped to 1–86400. Python runs are capped at <strong>Python max</strong>; modal defaults cannot exceed that cap.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px 16px;max-width:900px;margin-bottom:8px;">
+            <div><label for="timeout-router">Router (Ollama)</label><input id="timeout-router" type="number" min="1" max="86400" step="1" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+            <div><label for="timeout-specialist">Specialist chat (Ollama)</label><input id="timeout-specialist" type="number" min="1" max="86400" step="1" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+            <div><label for="timeout-ingest">Gitea ingest summary (Ollama)</label><input id="timeout-ingest" type="number" min="1" max="86400" step="1" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+            <div><label for="timeout-followup">Run-block model follow-up (Ollama)</label><input id="timeout-followup" type="number" min="1" max="86400" step="1" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+            <div><label for="timeout-py-max">Python on server — max (cap)</label><input id="timeout-py-max" type="number" min="5" max="86400" step="1" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+            <div><label for="timeout-py-runblock">Run-block Python default</label><input id="timeout-py-runblock" type="number" min="5" max="86400" step="1" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+            <div><label for="timeout-py-modal">“Run code” modal default</label><input id="timeout-py-modal" type="number" min="5" max="86400" step="1" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+        </div>
+
+        <h3 style="margin:28px 0 10px;font-size:1.1rem;">Gitea</h3>
+        <label>Gitea base URL</label>
+        <input id="set-gitea-url" type="text" placeholder="https://git.example.com" style="width:100%;max-width:560px;padding:10px;margin-bottom:14px;border-radius:6px;border:1px solid #ccc;font-size:16px;box-sizing:border-box;"/>
+        <label>Gitea access token</label>
+        <input id="set-gitea-token" type="password" autocomplete="new-password" placeholder="Leave blank to keep unchanged" style="width:100%;max-width:560px;padding:10px;margin-bottom:14px;border-radius:6px;border:1px solid #ccc;font-size:16px;box-sizing:border-box;"/>
+        <button type="button" id="save-settings" style="width:auto;">Save settings</button>
+        <p id="settings-msg" class="status" style="margin-top:10px;"></p>
+    </div>
+</div>
+
+    <div id="exec-modal-overlay" aria-hidden="true">
+        <div id="exec-modal" role="dialog" aria-labelledby="exec-modal-title">
+            <h2 id="exec-modal-title">Run Python on this machine?</h2>
+            <p class="warn" id="exec-modal-warn">This sends the snippet below to the <strong>Flask server</strong> and executes it with the same Python that runs the app. Only confirm if you trust this code. There is no real sandbox.</p>
+            <pre class="code-preview" id="exec-modal-code"></pre>
+            <div id="exec-modal-result" class="exec-result" style="display:none;"></div>
+            <div class="modal-actions">
+                <button type="button" class="btn-cancel" id="exec-modal-cancel">Cancel</button>
+                <button type="button" id="exec-modal-confirm">Run on server</button>
+                <button type="button" id="exec-modal-close-done" style="display:none;">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /** @type {string | null} */
+        window.currentConversationId = null;
+        /** @type {'free' | 'runblock'} */
+        window._execModalMode = 'free';
+        /** @type {{ turnId: number, blockIndex: number, conversationId: string } | null} */
+        window._runBlockCtx = null;
+        window.__appTimeouts = {};
+
+        function readTimeoutKey(key, fallback) {
+            var t = window.__appTimeouts && window.__appTimeouts[key];
+            if (t != null && t !== '' && !isNaN(Number(t))) return Number(t);
+            return fallback;
+        }
+        function pythonExecMaxSec() {
+            return Math.max(5, readTimeoutKey('python_exec_max_seconds', 120));
+        }
+        function pythonModalTimeoutSec() {
+            return Math.max(5, Math.min(readTimeoutKey('python_modal_default_seconds', 60), pythonExecMaxSec()));
+        }
+        function pythonRunBlockTimeoutSec() {
+            return Math.max(5, Math.min(readTimeoutKey('python_run_block_default_seconds', 60), pythonExecMaxSec()));
+        }
+
+        function normalizeTripleSingleQuoteFences(src) {
+            return String(src || '').split('\n').map(function (line) {
+                var t = line.trim();
+                var open = /^'''\s*(\w+)\s*$/.exec(t);
+                if (open) return '```' + open[1];
+                if (/^'''\s*$/.test(t)) return '```';
+                return line;
+            }).join('\n');
+        }
+
+        function escapeHtmlBasic(s) {
+            return String(s || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        async function readJsonOrThrow(res) {
+            var t = await res.text();
+            if (!t || !String(t).trim()) return {};
+            var head = String(t).slice(0, 800).toLowerCase();
+            if (head.indexOf('<!doctype') !== -1 || (head.indexOf('<html') !== -1 && head.trim().indexOf('{') !== 0)) {
+                throw new Error('Server returned HTML (HTTP ' + res.status + ') instead of JSON — usually a 500 error page. Check the terminal where Flask/uvicorn is running.');
+            }
+            try {
+                return JSON.parse(t);
+            } catch (e) {
+                throw new Error('Bad JSON from server (HTTP ' + res.status + '): ' + String(t).slice(0, 260));
+            }
+        }
+
+        function fenceLangSlug(lang) {
+            var raw = String(lang || '').trim().split(/\s+/)[0] || 'code';
+            var slug = raw.replace(/[^a-zA-Z0-9_.+-]/g, '') || 'code';
+            return slug;
+        }
+
+        const md = (function () {
+            try {
+                if (typeof window.markdownit === 'function') {
+                    var instance = window.markdownit({ html: false, linkify: true, typographer: true });
+                    instance.renderer.rules.fence = function (tokens, idx) {
+                        var token = tokens[idx];
+                        var info = token.info ? instance.utils.unescapeAll(token.info).trim() : '';
+                        var slug = fenceLangSlug(info);
+                        var label = slug === 'code' && !info ? 'code' : slug;
+                        var codeEscaped = instance.utils.escapeHtml(token.content);
+                        var langClass = 'language-' + instance.utils.escapeHtml(slug);
+                        var slugLower = String(slug).toLowerCase();
+                        var runBtn = (slugLower === 'python' || slugLower === 'py' || slugLower === 'py3')
+                            ? '<button type="button" class="md-run-btn">Run…</button>'
+                            : '';
+                        return (
+                            '<div class="md-code-block" data-md-fence="1">' +
+                            '<div class="md-code-header">' +
+                            '<span class="md-code-lang">' + instance.utils.escapeHtml(label) + '</span>' +
+                            '<button type="button" class="md-copy-btn">Copy</button>' +
+                            runBtn +
+                            '</div>' +
+                            '<pre class="md-code-pre"><code class="' + langClass + '">' + codeEscaped + '</code></pre>' +
+                            '</div>'
+                        );
+                    };
+                    return instance;
+                }
+            } catch (e) {
+                console.warn('markdown-it unavailable:', e);
+            }
+            return {
+                render: function (text) {
+                    return '<p>' + escapeHtmlBasic(text).replace(/\n/g, '<br>') + '</p>';
+                }
+            };
+        })();
+
+        function renderAiMarkdown(raw) {
+            var src = normalizeTripleSingleQuoteFences(raw || '');
+            return '<div class="md-body">' + md.render(src) + '</div>';
+        }
+
+        function wireCodeCopyButtons() {
+            var chat = document.getElementById('chat');
+            if (!chat || chat.dataset.codeCopyWired === '1') return;
+            chat.dataset.codeCopyWired = '1';
+            chat.addEventListener('click', function (e) {
+                var rb = e.target.closest('.run-block-followup-btn');
+                if (rb) {
+                    e.preventDefault();
+                    var tid = parseInt(rb.getAttribute('data-turn-id'), 10);
+                    var bix = parseInt(rb.getAttribute('data-block-index'), 10);
+                    var cid = rb.getAttribute('data-conversation-id') || window.currentConversationId || '';
+                    void openRunBlockFollowup(tid, bix, cid);
+                    return;
+                }
+                var runBtn = e.target.closest('.md-run-btn');
+                if (runBtn) {
+                    e.preventDefault();
+                    var blockRun = runBtn.closest('.md-code-block');
+                    if (!blockRun) return;
+                    var codeEl = blockRun.querySelector('pre.md-code-pre code');
+                    if (!codeEl) return;
+                    openExecModal(codeEl.textContent || '');
+                    return;
+                }
+                var btn = e.target.closest('.md-copy-btn');
+                if (!btn) return;
+                e.preventDefault();
+                var block = btn.closest('.md-code-block');
+                if (!block) return;
+                var code = block.querySelector('pre.md-code-pre code');
+                if (!code) return;
+                var text = code.textContent;
+                function done(ok) {
+                    btn.textContent = ok ? 'Copied!' : 'Copy failed';
+                    btn.classList.toggle('copied', ok);
+                    setTimeout(function () {
+                        btn.textContent = 'Copy';
+                        btn.classList.remove('copied');
+                    }, ok ? 1800 : 2200);
+                }
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    void navigator.clipboard.writeText(text).then(function () { done(true); }).catch(function () { fallback(); });
+                } else {
+                    fallback();
+                }
+                function fallback() {
+                    try {
+                        var ta = document.createElement('textarea');
+                        ta.value = text;
+                        ta.setAttribute('readonly', '');
+                        ta.style.position = 'fixed';
+                        ta.style.left = '-9999px';
+                        document.body.appendChild(ta);
+                        ta.select();
+                        document.execCommand('copy');
+                        document.body.removeChild(ta);
+                        done(true);
+                    } catch (err) {
+                        done(false);
+                    }
+                }
+            });
+        }
+
+        function openExecModal(code) {
+            window._execModalMode = 'free';
+            window._runBlockCtx = null;
+            var overlay = document.getElementById('exec-modal-overlay');
+            var pre = document.getElementById('exec-modal-code');
+            var result = document.getElementById('exec-modal-result');
+            var confirmBtn = document.getElementById('exec-modal-confirm');
+            var closeDone = document.getElementById('exec-modal-close-done');
+            var title = document.getElementById('exec-modal-title');
+            var warn = document.getElementById('exec-modal-warn');
+            if (!overlay || !pre) return;
+            if (title) title.textContent = 'Run Python on this machine?';
+            if (warn) {
+                warn.textContent = 'This sends the snippet below to the Flask server and executes it with the same Python that runs the app. Only confirm if you trust this code. There is no real sandbox.';
+            }
+            pre.textContent = code || '';
+            result.style.display = 'none';
+            result.innerHTML = '';
+            confirmBtn.style.display = '';
+            closeDone.style.display = 'none';
+            overlay.classList.add('open');
+            overlay.setAttribute('aria-hidden', 'false');
+        }
+
+        async function openRunBlockFollowup(turnId, blockIndex, conversationId) {
+            window._execModalMode = 'runblock';
+            window._runBlockCtx = { turnId: turnId, blockIndex: blockIndex, conversationId: conversationId || '' };
+            var overlay = document.getElementById('exec-modal-overlay');
+            var pre = document.getElementById('exec-modal-code');
+            var result = document.getElementById('exec-modal-result');
+            var confirmBtn = document.getElementById('exec-modal-confirm');
+            var closeDone = document.getElementById('exec-modal-close-done');
+            var title = document.getElementById('exec-modal-title');
+            var warn = document.getElementById('exec-modal-warn');
+            if (!overlay || !pre) return;
+            if (title) title.textContent = 'Run detected Python block + model follow-up?';
+            if (warn) {
+                warn.innerHTML = 'The <strong>Flask server</strong> will (1) run the fenced Python from this assistant turn, then (2) call your <strong>Conversation</strong> model with stdout/stderr so it can reply. Same privileges as the server process; no sandbox.';
+            }
+            pre.textContent = 'Loading code from server…';
+            result.style.display = 'none';
+            result.innerHTML = '';
+            confirmBtn.style.display = '';
+            closeDone.style.display = 'none';
+            overlay.classList.add('open');
+            overlay.setAttribute('aria-hidden', 'false');
+            try {
+                var q = 'turn_id=' + encodeURIComponent(String(turnId)) +
+                    '&index=' + encodeURIComponent(String(blockIndex)) +
+                    (conversationId ? '&conversation_id=' + encodeURIComponent(conversationId) : '');
+                var res = await fetch('/chat/python-block?' + q);
+                var data = await readJsonOrThrow(res);
+                if (!res.ok) {
+                    pre.textContent = 'Could not load block: ' + (data.error || res.statusText);
+                    window._execModalMode = 'free';
+                    window._runBlockCtx = null;
+                    return;
+                }
+                pre.textContent = data.code || '';
+            } catch (err) {
+                pre.textContent = 'Request failed: ' + (err.message || String(err));
+                window._execModalMode = 'free';
+                window._runBlockCtx = null;
+            }
+        }
+
+        function renderRunBlockFollowupHtml(data) {
+            var ex = data.execution || {};
+            var parts = [];
+            parts.push('<div class="followup-bundle">');
+            parts.push('<h3 style="margin:0 0 10px;font-size:1rem;">After running your script</h3>');
+            parts.push('<p><strong>Exit code</strong> ' + escapeHtmlBasic(String(ex.exit_code)) + '</p>');
+            parts.push('<p><strong>stdout</strong></p><pre class="thinking">' + escapeHtmlBasic(ex.stdout || '') + '</pre>');
+            parts.push('<p><strong>stderr</strong></p><pre class="thinking">' + escapeHtmlBasic(ex.stderr || '') + '</pre>');
+            parts.push('<p><strong>Model follow-up</strong> (' + escapeHtmlBasic(formatModelChoiceForDisplay((data.trace_append && data.trace_append[1] && data.trace_append[1].model_name) || '')) + ')</p>');
+            parts.push('<div class="md-body">' + renderAiMarkdown(data.followup_reply || '') + '</div>');
+            parts.push('</div>');
+            return parts.join('');
+        }
+
+        function closeExecModal() {
+            window._execModalMode = 'free';
+            window._runBlockCtx = null;
+            var overlay = document.getElementById('exec-modal-overlay');
+            if (!overlay) return;
+            overlay.classList.remove('open');
+            overlay.setAttribute('aria-hidden', 'true');
+        }
+
+        function wireExecModal() {
+            var overlay = document.getElementById('exec-modal-overlay');
+            var cancel = document.getElementById('exec-modal-cancel');
+            var confirmBtn = document.getElementById('exec-modal-confirm');
+            var closeDone = document.getElementById('exec-modal-close-done');
+            if (overlay) {
+                overlay.addEventListener('click', function (e) {
+                    if (e.target === overlay) closeExecModal();
+                });
+            }
+            if (cancel) cancel.addEventListener('click', closeExecModal);
+            if (closeDone) closeDone.addEventListener('click', closeExecModal);
+            if (confirmBtn) {
+                confirmBtn.addEventListener('click', async function () {
+                    var pre = document.getElementById('exec-modal-code');
+                    var result = document.getElementById('exec-modal-result');
+                    if (!pre || !result) return;
+                    var code = pre.textContent || '';
+                    confirmBtn.disabled = true;
+                    result.style.display = 'block';
+                    result.innerHTML = '<p>Running…</p>';
+                    try {
+                        if (window._execModalMode === 'runblock' && window._runBlockCtx) {
+                            function gvConv() {
+                                var el = document.getElementById('conversation-model');
+                                return (el && el.value ? String(el.value) : '').trim();
+                            }
+                            var cm = gvConv();
+                            if (!cm) {
+                                result.innerHTML = '<p><strong>Error:</strong> Select a Conversation model first.</p>';
+                                confirmBtn.disabled = false;
+                                return;
+                            }
+                            var res = await fetch('/chat/run-block', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    turn_id: window._runBlockCtx.turnId,
+                                    block_index: window._runBlockCtx.blockIndex,
+                                    conversation_id: window.currentConversationId || window._runBlockCtx.conversationId,
+                                    conversation_model: cm,
+                                    timeout_seconds: pythonRunBlockTimeoutSec(),
+                                }),
+                            });
+                            var data = await readJsonOrThrow(res);
+                            if (!res.ok) {
+                                result.innerHTML = '<p><strong>Error</strong></p><pre>' + escapeHtmlBasic(data.error || res.statusText) + '</pre>';
+                            } else {
+                                closeExecModal();
+                                addMessage('ai', renderRunBlockFollowupHtml(data));
+                                window._execModalMode = 'free';
+                                window._runBlockCtx = null;
+                                confirmBtn.disabled = false;
+                                return;
+                            }
+                        } else {
+                            var res2 = await fetch('/execute', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ code: code, timeout_seconds: pythonModalTimeoutSec() }),
+                            });
+                            var data2 = await readJsonOrThrow(res2);
+                            if (!res2.ok) {
+                                result.innerHTML = '<p><strong>Error</strong></p><pre>' + escapeHtmlBasic(data2.error || res2.statusText) + '</pre>';
+                            } else {
+                                var ec2 = data2.exit_code;
+                                var out2 = escapeHtmlBasic(data2.stdout || '');
+                                var err2 = escapeHtmlBasic(data2.stderr || '');
+                                result.innerHTML =
+                                    '<p><strong>Exit code:</strong> ' + escapeHtmlBasic(String(ec2)) + '</p>' +
+                                    '<p><strong>stdout</strong></p><pre>' + out2 + '</pre>' +
+                                    '<p><strong>stderr</strong></p><pre>' + err2 + '</pre>';
+                            }
+                        }
+                    } catch (err) {
+                        result.innerHTML = '<p><strong>Request failed</strong></p><pre>' + escapeHtmlBasic(err.message) + '</pre>';
+                    }
+                    confirmBtn.disabled = false;
+                    if (window._execModalMode === 'runblock') {
+                        confirmBtn.style.display = '';
+                    } else {
+                        confirmBtn.style.display = 'none';
+                    }
+                    var cd = document.getElementById('exec-modal-close-done');
+                    if (cd) cd.style.display = '';
+                });
+            }
+        }
+
+        const MODEL_SELECT_IDS = ['router-model', 'tool-model', 'code-model', 'plan-model', 'conversation-model'];
+        var MODEL_STORAGE_PREFIX = 'my_agent_model_';
+
+        function persistModelSelections() {
+            MODEL_SELECT_IDS.forEach(function (id) {
+                var el = document.getElementById(id);
+                if (el && el.value) sessionStorage.setItem(MODEL_STORAGE_PREFIX + id, el.value);
+            });
+        }
+
+        function restoreModelSelections() {
+            MODEL_SELECT_IDS.forEach(function (selectId) {
+                var v = sessionStorage.getItem(MODEL_STORAGE_PREFIX + selectId);
+                var sel = document.getElementById(selectId);
+                if (!v || !sel) return;
+                for (var i = 0; i < sel.options.length; i++) {
+                    if (sel.options[i].value === v) {
+                        sel.selectedIndex = i;
+                        break;
+                    }
+                }
+            });
+        }
+
+        function renderOllamaServerRows(urls) {
+            var wrap = document.getElementById('ollama-servers-wrap');
+            if (!wrap) return;
+            var list = (urls && urls.length) ? urls.slice() : [''];
+            wrap.innerHTML = '';
+            list.forEach(function (url) {
+                var row = document.createElement('div');
+                row.className = 'ollama-server-row';
+                var inp = document.createElement('input');
+                inp.type = 'text';
+                inp.className = 'ollama-server-inp';
+                inp.placeholder = 'http://127.0.0.1:11434';
+                inp.style.cssText = 'flex:1;min-width:0;padding:10px;border-radius:6px;border:1px solid #ccc;font-size:15px;box-sizing:border-box;';
+                inp.value = url || '';
+                row.appendChild(inp);
+                if (list.length > 1) {
+                    var rm = document.createElement('button');
+                    rm.type = 'button';
+                    rm.className = 'ollama-server-rm';
+                    rm.textContent = '−';
+                    rm.setAttribute('aria-label', 'Remove server');
+                    rm.addEventListener('click', function () {
+                        var next = [];
+                        wrap.querySelectorAll('.ollama-server-row').forEach(function (r) {
+                            if (r === row) return;
+                            var el = r.querySelector('.ollama-server-inp');
+                            if (el) next.push(el.value || '');
+                        });
+                        renderOllamaServerRows(next.length ? next : ['']);
+                    });
+                    row.appendChild(rm);
+                }
+                wrap.appendChild(row);
+            });
+        }
+
+        function addOllamaServerRow() {
+            var wrap = document.getElementById('ollama-servers-wrap');
+            if (!wrap) return;
+            var urls = [];
+            wrap.querySelectorAll('.ollama-server-inp').forEach(function (i) {
+                urls.push(i.value || '');
+            });
+            urls.push('');
+            renderOllamaServerRows(urls);
+        }
+
+        function collectOllamaServersFromDom() {
+            var out = [];
+            document.querySelectorAll('.ollama-server-inp').forEach(function (inp) {
+                var v = (inp.value || '').trim().replace(/\/+$/, '');
+                if (v) out.push(v);
+            });
+            return out;
+        }
+
+        function normalizeServerListForCompare(arr) {
+            return (arr || []).map(function (x) {
+                return String(x || '').trim().replace(/\/+$/, '');
+            }).filter(Boolean).sort();
+        }
+
+        function serverListsMatch(domList, backendList) {
+            var a = normalizeServerListForCompare(domList);
+            var b = normalizeServerListForCompare(backendList);
+            if (a.length !== b.length) return false;
+            for (var i = 0; i < a.length; i++) {
+                if (a[i] !== b[i]) return false;
+            }
+            return true;
+        }
+
+        async function refreshAll() {
+            var status = document.getElementById('models-status');
+            if (status) status.textContent = 'Loading models from Ollama…';
+            try {
+                const res = await fetch('/models');
+                const raw = await readJsonOrThrow(res);
+                if (status) {
+                    if (raw.error) {
+                        status.textContent = 'Ollama: ' + raw.error + ' (check Settings URLs / Ollama is running)';
+                    } else {
+                        var nSrv = (raw.servers && raw.servers.length) || 0;
+                        status.textContent = 'Models loaded ✓ (' + (raw.models || []).length + ' options from ' + nSrv + ' server(s))';
+                        if (raw.warning) status.textContent += ' — ' + raw.warning;
+                        if (raw.errors && raw.errors.length) {
+                            status.textContent += ' — Host notes: ' + raw.errors.join('; ');
+                        }
+                        var domSrv = collectOllamaServersFromDom();
+                        if (domSrv.length && !serverListsMatch(domSrv, raw.servers || [])) {
+                            status.textContent += ' — Click Save settings: URLs on this page differ from what the backend last saved.';
+                        }
+                    }
+                }
+                const data = Array.isArray(raw.models) ? raw.models : [];
+                MODEL_SELECT_IDS.forEach(function (selectId) {
+                    const select = document.getElementById(selectId);
+                    if (!select) return;
+                    select.innerHTML = '<option value="">-- Select model --</option>';
+                    data.forEach(function (item) {
+                        const option = document.createElement('option');
+                        option.value = item.id || item.name || '';
+                        option.textContent = item.label || item.name || item.id || 'Unknown';
+                        select.appendChild(option);
+                    });
+                    if (select.options.length === 2) {
+                        select.selectedIndex = 1;
+                    }
+                });
+                restoreModelSelections();
+                persistModelSelections();
+            } catch (e) {
+                console.error(e);
+                if (status) status.textContent = 'Failed to load models: ' + (e.message || String(e));
+            }
+        }
+
+        function formatModelChoiceForDisplay(s) {
+            var t = String(s || '');
+            var tab = t.indexOf('\t');
+            if (tab === -1) return t;
+            var base = t.slice(0, tab);
+            var model = t.slice(tab + 1);
+            try {
+                var u = new URL(base);
+                var host = u.hostname || '';
+                var port = u.port || (u.protocol === 'https:' ? '443' : '11434');
+                return host + ':' + port + '@' + model;
+            } catch (err) {
+                return base + '@' + model;
+            }
+        }
+
+        function renderTraceHtml(data) {
+            var parts = [];
+            parts.push('<div class="trace-wrap">');
+            parts.push('<div class="trace-header">Routed intent: <strong>' + escapeHtmlBasic(data.final_intent || '') + '</strong></div>');
+            (data.trace || []).forEach(function (step) {
+                var kind = escapeHtmlBasic(step.agent_kind || '');
+                var model = escapeHtmlBasic(formatModelChoiceForDisplay(step.model_name || ''));
+                parts.push('<div class="trace-step">');
+                parts.push('<div class="trace-step-title">' + kind + ' · ' + model + '</div>');
+                if (step.thinking_text) {
+                    parts.push('<div><strong>Thinking</strong></div>');
+                    parts.push('<pre class="thinking">' + escapeHtmlBasic(step.thinking_text) + '</pre>');
+                }
+                parts.push('<div><strong>Output</strong></div>');
+                parts.push('<div class="md-body">' + renderAiMarkdown(step.output_text || '') + '</div>');
+                var rawStr = '';
+                try {
+                    rawStr = JSON.stringify(step.raw_response, null, 2);
+                } catch (e) {
+                    rawStr = String(step.raw_response);
+                }
+                parts.push('<details><summary>Raw Ollama JSON</summary><pre class="raw-json">' + escapeHtmlBasic(rawStr) + '</pre></details>');
+                parts.push('</div>');
+            });
+            if (data.turn_id && data.code_blocks && data.code_blocks.length) {
+                var cid = escapeHtmlBasic(data.conversation_id || '');
+                parts.push('<div class="server-detected-python">');
+                parts.push('<p><strong>Python fenced blocks detected</strong> in the assistant markdown (server). Confirm to run on this PC and send output to your <strong>Conversation</strong> model for a follow-up reply.</p>');
+                data.code_blocks.forEach(function (b) {
+                    parts.push(
+                        '<button type="button" class="run-block-followup-btn" data-turn-id="' +
+                        escapeHtmlBasic(String(data.turn_id)) +
+                        '" data-block-index="' + escapeHtmlBasic(String(b.index)) +
+                        '" data-conversation-id="' + cid + '">Run block ' + escapeHtmlBasic(String(b.index)) +
+                        ' &amp; follow-up</button>'
+                    );
+                });
+                parts.push('</div>');
+            }
+            parts.push('</div>');
+            return parts.join('');
+        }
+
+        async function sendMessage() {
+            const textarea = document.getElementById('message-input');
+            const message = textarea.value.trim();
+            if (!message) return;
+
+            addMessage('user', `<strong>You:</strong> ${message}`);
+            textarea.value = '';
+
+            const loading = document.createElement('div');
+            loading.className = 'message ai';
+            loading.textContent = 'Thinking...';
+            document.getElementById('chat').appendChild(loading);
+
+            function gv(id) {
+                var el = document.getElementById(id);
+                return (el && el.value ? String(el.value) : '').trim();
+            }
+            var payload = {
+                message: message,
+                conversation_id: window.currentConversationId,
+                router_model: gv('router-model'),
+                tool_model: gv('tool-model'),
+                code_model: gv('code-model'),
+                plan_model: gv('plan-model'),
+                conversation_model: gv('conversation-model'),
+            };
+            var missingModels = [];
+            if (!payload.router_model) missingModels.push('Router');
+            if (!payload.tool_model) missingModels.push('Tool');
+            if (!payload.code_model) missingModels.push('Code');
+            if (!payload.plan_model) missingModels.push('Plan');
+            if (!payload.conversation_model) missingModels.push('Conversation');
+            if (missingModels.length) {
+                loading.remove();
+                addMessage('ai', '<strong>Error:</strong> Select a model for: ' + missingModels.join(', ') +
+                    '. Open the <strong>Settings</strong> tab, set Ollama server URLs, then <strong>Refresh models from Ollama</strong>.');
+                return;
+            }
+
+            try {
+                const res = await fetch('/chat', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(payload)
+                });
+
+                const data = await readJsonOrThrow(res);
+                if (!res.ok) {
+                    throw new Error(data.error || res.statusText || "Request failed");
+                }
+                if (data.conversation_id) {
+                    window.currentConversationId = data.conversation_id;
+                }
+                persistModelSelections();
+
+                loading.remove();
+                addMessage('ai', renderTraceHtml(data));
+            } catch (err) {
+                loading.remove();
+                addMessage('ai', '<strong>Error:</strong> ' + escapeHtmlBasic(err.message));
+            }
+        }
+
+        function addMessage(role, html) {
+            const div = document.createElement('div');
+            div.className = `message ${role}`;
+            div.innerHTML = html;
+            document.getElementById('chat').appendChild(div);
+            div.scrollIntoView({ behavior: "smooth" });
+        }
+
+        function wireMessageInput() {
+            const textarea = document.getElementById('message-input');
+            if (!textarea || textarea.dataset.enterWired === "1") return;
+            textarea.dataset.enterWired = "1";
+            textarea.addEventListener('keydown', function(e) {
+                if (e.key !== 'Enter') return;
+                if (e.isComposing) return;
+                if (e.altKey || e.shiftKey) return;
+                e.preventDefault();
+                void sendMessage();
+            });
+        }
+
+        function showTab(name) {
+            document.querySelectorAll('.tab-btn').forEach(function (b) {
+                var on = b.getAttribute('data-tab') === name;
+                b.classList.toggle('active', on);
+                b.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+            var main = document.getElementById('panel-main');
+            var stt = document.getElementById('panel-settings');
+            if (main) main.classList.toggle('hidden', name !== 'main');
+            if (stt) {
+                stt.classList.toggle('hidden', name !== 'settings');
+                stt.setAttribute('aria-hidden', name === 'settings' ? 'false' : 'true');
+            }
+            if (name === 'settings') void loadSettingsForm();
+        }
+
+        function wireTabs() {
+            document.querySelectorAll('.tab-btn').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    showTab(btn.getAttribute('data-tab') || 'main');
+                });
+            });
+        }
+
+        async function loadSettingsForm() {
+            var msg = document.getElementById('settings-msg');
+            try {
+                var res = await fetch('/settings');
+                var d = await readJsonOrThrow(res);
+                var gu = document.getElementById('set-gitea-url');
+                var gt = document.getElementById('set-gitea-token');
+                var srv = Array.isArray(d.ollama_servers) && d.ollama_servers.length
+                    ? d.ollama_servers
+                    : (d.ollama_base_url ? [d.ollama_base_url] : ['']);
+                renderOllamaServerRows(srv);
+                window.__appTimeouts = d.timeouts && typeof d.timeouts === 'object' ? d.timeouts : {};
+                var tm = window.__appTimeouts;
+                function setNum(id, v) {
+                    var el = document.getElementById(id);
+                    if (el) el.value = String(v != null ? v : '');
+                }
+                setNum('timeout-router', tm.ollama_router_timeout_seconds);
+                setNum('timeout-specialist', tm.ollama_specialist_timeout_seconds);
+                setNum('timeout-ingest', tm.ollama_ingest_summary_timeout_seconds);
+                setNum('timeout-followup', tm.ollama_followup_timeout_seconds);
+                setNum('timeout-py-max', tm.python_exec_max_seconds);
+                setNum('timeout-py-runblock', tm.python_run_block_default_seconds);
+                setNum('timeout-py-modal', tm.python_modal_default_seconds);
+                if (gu) gu.value = d.gitea_base_url || '';
+                if (gt) {
+                    gt.value = '';
+                    gt.placeholder = d.gitea_token_configured
+                        ? 'Leave blank to keep (' + (d.gitea_token_masked || '****') + ')'
+                        : 'Paste Gitea personal access token';
+                }
+                if (msg) msg.textContent = '';
+            } catch (e) {
+                if (msg) msg.textContent = 'Failed to load settings: ' + (e.message || String(e));
+            }
+        }
+
+        async function saveSettings() {
+            var msg = document.getElementById('settings-msg');
+            var servers = [];
+            document.querySelectorAll('.ollama-server-inp').forEach(function (inp) {
+                var v = (inp.value || '').trim().replace(/\/+$/, '');
+                if (v) servers.push(v);
+            });
+            if (!servers.length) {
+                if (msg) msg.textContent = 'Add at least one Ollama server URL.';
+                return;
+            }
+            function readNum(id, fallback) {
+                var el = document.getElementById(id);
+                if (!el) return fallback;
+                var n = parseFloat(el.value);
+                return isNaN(n) ? fallback : n;
+            }
+            var timeouts = {
+                ollama_router_timeout_seconds: readNum('timeout-router', 30),
+                ollama_specialist_timeout_seconds: readNum('timeout-specialist', 360),
+                ollama_ingest_summary_timeout_seconds: readNum('timeout-ingest', 120),
+                ollama_followup_timeout_seconds: readNum('timeout-followup', 180),
+                python_exec_max_seconds: readNum('timeout-py-max', 120),
+                python_run_block_default_seconds: readNum('timeout-py-runblock', 60),
+                python_modal_default_seconds: readNum('timeout-py-modal', 60),
+            };
+            var body = {
+                ollama_servers: servers,
+                gitea_base_url: (document.getElementById('set-gitea-url') && document.getElementById('set-gitea-url').value || '').trim(),
+                timeouts: timeouts,
+            };
+            var tokEl = document.getElementById('set-gitea-token');
+            if (tokEl && tokEl.value.trim()) body.gitea_token = tokEl.value;
+            try {
+                var res = await fetch('/settings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                });
+                var d = await readJsonOrThrow(res);
+                if (!res.ok) throw new Error(d.error || res.statusText);
+                if (msg) msg.textContent = 'Saved. Reloading model list…';
+                if (tokEl) tokEl.value = '';
+                await refreshAll();
+                await loadSettingsForm();
+                if (msg) msg.textContent = 'Saved.';
+            } catch (e) {
+                if (msg) msg.textContent = 'Save failed: ' + (e.message || String(e));
+            }
+        }
+
+        async function giteaLoadRepos() {
+            var st = document.getElementById('gitea-status');
+            if (st) st.textContent = 'Loading repos…';
+            try {
+                var res = await fetch('/gitea/repos');
+                var d = await readJsonOrThrow(res);
+                var sel = document.getElementById('gitea-repo');
+                if (!sel) return;
+                sel.innerHTML = '<option value="">— Select repo —</option>';
+                if (!res.ok) throw new Error(d.error || res.statusText);
+                (d.repos || []).forEach(function (r) {
+                    var o = document.createElement('option');
+                    o.value = r.full_name;
+                    o.textContent = r.full_name + (r.private ? ' (private)' : '');
+                    o.setAttribute('data-default-branch', r.default_branch || 'main');
+                    sel.appendChild(o);
+                });
+                if (st) st.textContent = 'Repos loaded: ' + (d.repos || []).length + '.';
+            } catch (e) {
+                if (st) st.textContent = 'Gitea: ' + (e.message || String(e));
+            }
+        }
+
+        async function giteaLoadFiles() {
+            var repo = (document.getElementById('gitea-repo') && document.getElementById('gitea-repo').value || '').trim();
+            var ref = (document.getElementById('gitea-ref') && document.getElementById('gitea-ref').value || '').trim() || 'main';
+            var st = document.getElementById('gitea-status');
+            if (!repo) {
+                if (st) st.textContent = 'Select a repository first.';
+                return;
+            }
+            if (st) st.textContent = 'Loading file tree…';
+            try {
+                var res = await fetch('/gitea/tree?repo=' + encodeURIComponent(repo) + '&ref=' + encodeURIComponent(ref));
+                var d = await readJsonOrThrow(res);
+                var fs = document.getElementById('gitea-file');
+                if (!fs) return;
+                fs.innerHTML = '<option value="">(entire repository)</option>';
+                if (!res.ok) throw new Error(d.error || res.statusText);
+                (d.files || []).forEach(function (p) {
+                    var o = document.createElement('option');
+                    o.value = p;
+                    o.textContent = p;
+                    fs.appendChild(o);
+                });
+                if (st) st.textContent = 'Files listed: ' + (d.files || []).length + ' (filtered extensions).';
+            } catch (e) {
+                if (st) st.textContent = 'Gitea files: ' + (e.message || String(e));
+            }
+        }
+
+        async function giteaIngest(mode) {
+            var repo = (document.getElementById('gitea-repo') && document.getElementById('gitea-repo').value || '').trim();
+            var ref = (document.getElementById('gitea-ref') && document.getElementById('gitea-ref').value || '').trim() || 'main';
+            var path = (document.getElementById('gitea-file') && document.getElementById('gitea-file').value || '').trim();
+            var cm = (document.getElementById('conversation-model') && document.getElementById('conversation-model').value || '').trim();
+            var st = document.getElementById('gitea-status');
+            if (!repo) {
+                if (st) st.textContent = 'Select a repository.';
+                return;
+            }
+            if (mode === 'file' && !path) {
+                if (st) st.textContent = 'Load files and pick one, or use “Index entire repository”.';
+                return;
+            }
+            if (!cm) {
+                if (st) st.textContent = 'Select a Conversation model (used for summaries).';
+                return;
+            }
+            persistModelSelections();
+            if (st) st.textContent = 'Indexing… (this can take a while)';
+            try {
+                var res = await fetch('/gitea/ingest', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ repo: repo, ref: ref, path: path, mode: mode, model_name: cm }),
+                });
+                var d = await readJsonOrThrow(res);
+                if (!res.ok) throw new Error(d.error || res.statusText);
+                if (st) st.textContent = 'Ingest finished (' + (d.repo || '') + (d.path ? ' / ' + d.path : ' — full repo') + ').';
+            } catch (e) {
+                if (st) st.textContent = 'Ingest error: ' + (e.message || String(e));
+            }
+        }
+
+        let uiBootstrapped = false;
+        function bootstrapUi() {
+            if (uiBootstrapped) return;
+            uiBootstrapped = true;
+            wireTabs();
+            wireMessageInput();
+            wireCodeCopyButtons();
+            wireExecModal();
+            const sendBtn = document.getElementById('send-btn');
+            const refreshBtn = document.getElementById('refresh-btn');
+            if (sendBtn) sendBtn.addEventListener('click', () => void sendMessage());
+            if (refreshBtn) refreshBtn.addEventListener('click', () => void refreshAll());
+            var addOs = document.getElementById('add-ollama-server');
+            if (addOs) addOs.addEventListener('click', function () { addOllamaServerRow(); });
+            var ss = document.getElementById('save-settings');
+            if (ss) ss.addEventListener('click', () => void saveSettings());
+            var glr = document.getElementById('gitea-load-repos');
+            if (glr) glr.addEventListener('click', () => void giteaLoadRepos());
+            var glf = document.getElementById('gitea-load-files');
+            if (glf) glf.addEventListener('click', () => void giteaLoadFiles());
+            var gir = document.getElementById('gitea-ingest-repo');
+            if (gir) gir.addEventListener('click', () => void giteaIngest('repo'));
+            var gif = document.getElementById('gitea-ingest-file');
+            if (gif) gif.addEventListener('click', () => void giteaIngest('file'));
+            MODEL_SELECT_IDS.forEach(function (id) {
+                var el = document.getElementById(id);
+                if (el) el.addEventListener('change', persistModelSelections);
+            });
+            var gr = document.getElementById('gitea-repo');
+            if (gr) {
+                gr.addEventListener('change', function () {
+                    var opt = gr.options[gr.selectedIndex];
+                    var br = opt && opt.getAttribute('data-default-branch');
+                    var refIn = document.getElementById('gitea-ref');
+                    if (br && refIn) refIn.value = br;
+                });
+            }
+            void (async function () {
+                await loadSettingsForm();
+                await refreshAll();
+            })();
+        }
+
+        // This script sits at the end of <body>; all ids above already exist. Avoid relying on
+        // DOMContentLoaded (it may have fired before this script ran).
+        bootstrapUi();
+    </script>
+</body>
+</html>
