@@ -1,4 +1,15 @@
+# Paths are relative to backend/
+
 runtime_settings.json
+config.yaml
+config.local.yaml
+*.local.yaml
+.env
 exec_sandbox/
 
-/backend/config.yaml
+# SSH / keys (e.g. Gitea) — never commit private material
+id_rsa
+id_ed25519
+id_ecdsa
+*.pem
+*.ppk
