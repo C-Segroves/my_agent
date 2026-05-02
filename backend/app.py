@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -99,6 +100,53 @@ def _mask_token(token: str) -> str:
     return "********" + token[-4:]
 
 
+_GIT_SSH_IDENTITY_PATH = _BACKEND_DIR / "exec_sandbox" / ".git_ssh_identity"
+
+
+def _materialize_git_ssh_identity(rt: dict) -> None:
+    """Write SSH private key from runtime_settings for Git SSH clones (GIT_SSH_COMMAND)."""
+    raw = rt.get("git_ssh_private_key")
+    if not isinstance(raw, str) or not raw.strip():
+        os.environ.pop("GIT_SSH_COMMAND", None)
+        try:
+            if _GIT_SSH_IDENTITY_PATH.is_file():
+                _GIT_SSH_IDENTITY_PATH.unlink()
+        except OSError:
+            pass
+        return
+    _GIT_SSH_IDENTITY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    text = raw.strip()
+    if not text.endswith("\n"):
+        text += "\n"
+    _GIT_SSH_IDENTITY_PATH.write_text(text, encoding="utf-8")
+    try:
+        os.chmod(_GIT_SSH_IDENTITY_PATH, 0o600)
+    except OSError:
+        pass
+    ssh_bin = shutil.which("ssh") or "ssh"
+    ipath = str(_GIT_SSH_IDENTITY_PATH.resolve())
+    os.environ["GIT_SSH_COMMAND"] = (
+        f"{shlex.quote(ssh_bin)} -i {shlex.quote(ipath)} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+    )
+
+
+def _apply_runtime_db_overrides(cfg: dict, rt: dict) -> None:
+    """Merge DB fields from runtime_settings (after yaml + env). Non-empty values override."""
+    if str(rt.get("db_host") or "").strip():
+        cfg["db"]["host"] = str(rt["db_host"]).strip()
+    if str(rt.get("db_database") or "").strip():
+        cfg["db"]["database"] = str(rt["db_database"]).strip()
+    if str(rt.get("db_user") or "").strip():
+        cfg["db"]["user"] = str(rt["db_user"]).strip()
+    if str(rt.get("db_password") or "").strip():
+        cfg["db"]["password"] = str(rt["db_password"]).strip()
+    if rt.get("db_port") is not None and str(rt.get("db_port")).strip():
+        try:
+            cfg["db"]["port"] = int(rt["db_port"])
+        except (TypeError, ValueError):
+            pass
+
+
 def load_config():
     load_dotenv()
     config_path = _BACKEND_DIR / "config.yaml"
@@ -113,7 +161,27 @@ def load_config():
     cfg["db"]["database"] = os.getenv("RAG_DB_DATABASE", cfg["db"].get("database"))
     cfg["db"]["user"] = os.getenv("RAG_DB_USER", cfg["db"].get("user"))
     cfg["db"]["password"] = os.getenv("RAG_DB_PASSWORD", cfg["db"].get("password"))
-    cfg["db"]["port"] = os.getenv("RAG_DB_PORT", cfg["db"].get("port", 5432))
+    _port_raw = os.getenv("RAG_DB_PORT", cfg["db"].get("port", 5432))
+    try:
+        cfg["db"]["port"] = int(_port_raw)
+    except (TypeError, ValueError):
+        cfg["db"]["port"] = 5432
+
+    rt = _load_runtime_settings_flat()
+    _apply_runtime_db_overrides(cfg, rt)
+    if os.getenv("RAG_DB_HOST", "").strip():
+        cfg["db"]["host"] = os.getenv("RAG_DB_HOST", "").strip()
+    if os.getenv("RAG_DB_DATABASE", "").strip():
+        cfg["db"]["database"] = os.getenv("RAG_DB_DATABASE", "").strip()
+    if os.getenv("RAG_DB_USER", "").strip():
+        cfg["db"]["user"] = os.getenv("RAG_DB_USER", "").strip()
+    if os.getenv("RAG_DB_PASSWORD", "").strip():
+        cfg["db"]["password"] = os.getenv("RAG_DB_PASSWORD", "").strip()
+    if os.getenv("RAG_DB_PORT", "").strip():
+        try:
+            cfg["db"]["port"] = int(os.getenv("RAG_DB_PORT", "").strip())
+        except ValueError:
+            pass
 
     required = ["host", "database", "user", "password"]
     missing = [key for key in required if not cfg["db"].get(key)]
@@ -130,8 +198,7 @@ def load_config():
     else:
         cfg["gitea"] = dict(_gdef)
 
-    # Persisted UI / local overrides (backend/runtime_settings.json)
-    rt = _load_runtime_settings_flat()
+    # Persisted UI / local overrides (backend/runtime_settings.json); rt already loaded above
     ollama_servers: list[str] = []
     raw_os = rt.get("ollama_servers")
     if isinstance(raw_os, list) and raw_os:
@@ -173,6 +240,7 @@ def load_config():
     cfg["rag"].setdefault("git_temp_dir", str(_BACKEND_DIR / "rag_git_repos"))
 
     cfg["timeouts"] = _merged_timeouts(rt)
+    _materialize_git_ssh_identity(rt)
 
     return cfg
 
@@ -1090,6 +1158,15 @@ def settings_api():
         reload_config()
         gt = CONFIG.get("gitea") or {}
         tok = gt.get("token") or ""
+        db = CONFIG.get("db") or {}
+        db_pw = str(db.get("password") or "")
+        rt0 = _load_runtime_settings_flat()
+        ssh_raw = rt0.get("git_ssh_private_key")
+        ssh_ok = isinstance(ssh_raw, str) and bool(ssh_raw.strip())
+        try:
+            db_port_out = int(db.get("port", 5432))
+        except (TypeError, ValueError):
+            db_port_out = 5432
         return jsonify(
             {
                 "ollama_servers": ollama_servers_list(),
@@ -1098,6 +1175,13 @@ def settings_api():
                 "gitea_token_configured": bool(tok),
                 "gitea_token_masked": _mask_token(tok),
                 "timeouts": app_timeouts(),
+                "db_host": db.get("host") or "",
+                "db_database": db.get("database") or "",
+                "db_user": db.get("user") or "",
+                "db_port": db_port_out,
+                "db_password_configured": bool(db_pw),
+                "db_password_masked": _mask_token(db_pw) if db_pw else "",
+                "git_ssh_key_configured": ssh_ok,
             }
         )
     data = request.get_json() or {}
@@ -1121,6 +1205,34 @@ def settings_api():
         updates["gitea_base_url"] = (data.get("gitea_base_url") or "").strip()
     if "gitea_token" in data:
         updates["gitea_token"] = data.get("gitea_token") if isinstance(data.get("gitea_token"), str) else ""
+    for _dbf in ("db_host", "db_database", "db_user"):
+        if _dbf in data:
+            _dv = data.get(_dbf)
+            if isinstance(_dv, str) and _dv.strip():
+                updates[_dbf] = _dv.strip()
+            else:
+                updates[_dbf] = None
+    if "db_port" in data:
+        _pv = data.get("db_port")
+        if _pv is None or (isinstance(_pv, str) and not str(_pv).strip()):
+            updates["db_port"] = None
+        else:
+            try:
+                updates["db_port"] = int(_pv)
+            except (TypeError, ValueError):
+                return jsonify({"error": "db_port must be an integer"}), 400
+    if "db_password" in data:
+        _pw = data.get("db_password")
+        if isinstance(_pw, str) and _pw.strip():
+            updates["db_password"] = _pw.strip()
+        else:
+            updates["db_password"] = None
+    if "git_ssh_private_key" in data:
+        _gk = data.get("git_ssh_private_key")
+        if isinstance(_gk, str) and _gk.strip():
+            updates["git_ssh_private_key"] = _gk.strip()
+        else:
+            updates["git_ssh_private_key"] = None
     if "timeouts" in data:
         raw_t = data.get("timeouts")
         if not isinstance(raw_t, dict):

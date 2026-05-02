@@ -201,9 +201,19 @@
 
 <div id="panel-settings" class="tab-panel hidden" role="tabpanel" aria-hidden="true">
     <h2>Settings</h2>
-    <p style="font-size:14px;color:#555;max-width:720px;line-height:1.5;">Saved to <code>backend/runtime_settings.json</code> (gitignored) and <strong>reloaded on every server start</strong>. Only <strong>non-empty</strong> environment variables <code>OLLAMA_BASE_URL</code> (replaces the entire server list with a single URL), <code>GITEA_BASE_URL</code>, and <code>GITEA_TOKEN</code> override the file; blank lines in <code>.env</code> will not wipe saved settings.</p>
+    <p style="font-size:14px;color:#555;max-width:720px;line-height:1.5;">Saved to <code>backend/runtime_settings.json</code> (gitignored). The server <strong>reloads config when you open Settings or save</strong>. <strong>Non-empty</strong> environment variables <code>RAG_DB_*</code>, <code>OLLAMA_BASE_URL</code>, <code>GITEA_BASE_URL</code>, and <code>GITEA_TOKEN</code> override values from this file; blank lines in <code>.env</code> will not wipe saved settings.</p>
 
     <div style="max-width:900px;margin-top:20px;">
+        <h3 style="margin:0 0 10px;font-size:1.1rem;">PostgreSQL</h3>
+        <p style="font-size:14px;color:#555;margin:0 0 12px;line-height:1.45;">Database connection used by the app. Values here override <code>config.yaml</code> (except when <code>RAG_DB_HOST</code>, <code>RAG_DB_DATABASE</code>, <code>RAG_DB_USER</code>, <code>RAG_DB_PASSWORD</code>, or <code>RAG_DB_PORT</code> are set in the environment).</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px 16px;max-width:900px;margin-bottom:8px;">
+            <div><label for="set-db-host">Host</label><input id="set-db-host" type="text" autocomplete="off" placeholder="e.g. 127.0.0.1" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+            <div><label for="set-db-port">Port</label><input id="set-db-port" type="number" min="1" max="65535" step="1" placeholder="5432" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+            <div style="grid-column:1/-1;"><label for="set-db-database">Database name</label><input id="set-db-database" type="text" autocomplete="off" style="width:100%;max-width:560px;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+            <div><label for="set-db-user">User</label><input id="set-db-user" type="text" autocomplete="username" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+            <div><label for="set-db-password">Password</label><input id="set-db-password" type="password" autocomplete="new-password" placeholder="Leave blank to keep unchanged" style="width:100%;padding:10px;border-radius:6px;border:1px solid #ccc;box-sizing:border-box;font-size:15px;"/></div>
+        </div>
+
         <h3 style="margin:0 0 10px;font-size:1.1rem;">Ollama servers</h3>
         <p style="font-size:14px;color:#555;margin:0 0 10px;line-height:1.45;">One HTTP base URL per host (e.g. <code>http://192.168.1.30:11434</code>). Models are merged from every reachable server. Each dropdown entry is <code>host:port@model_name</code>. <strong>Click Save settings</strong> after you add or change URLs—<strong>Refresh models</strong> only loads what the backend has saved (until then, extra rows exist only in the browser).</p>
         <div id="ollama-servers-wrap"></div>
@@ -252,6 +262,12 @@
         <input id="set-gitea-url" type="text" placeholder="https://git.example.com" style="width:100%;max-width:560px;padding:10px;margin-bottom:14px;border-radius:6px;border:1px solid #ccc;font-size:16px;box-sizing:border-box;"/>
         <label>Gitea access token</label>
         <input id="set-gitea-token" type="password" autocomplete="new-password" placeholder="Leave blank to keep unchanged" style="width:100%;max-width:560px;padding:10px;margin-bottom:14px;border-radius:6px;border:1px solid #ccc;font-size:16px;box-sizing:border-box;"/>
+
+        <h3 style="margin:28px 0 10px;font-size:1.1rem;">Git SSH private key (optional)</h3>
+        <p style="font-size:14px;color:#555;margin:0 0 10px;line-height:1.45;">PEM deploy key for <code>ssh://</code> clone URLs (e.g. Gitea over SSH). Stored only in <code>runtime_settings.json</code>. The server writes a temporary identity file and sets <code>GIT_SSH_COMMAND</code> after reload. Requires <code>ssh</code> on the server <code>PATH</code>.</p>
+        <label for="set-git-ssh-key">Private key (PEM)</label>
+        <textarea id="set-git-ssh-key" rows="6" wrap="off" spellcheck="false" placeholder="-----BEGIN ... PRIVATE KEY-----&#10;..." style="width:100%;max-width:720px;padding:10px;margin-bottom:14px;border-radius:6px;border:1px solid #ccc;font-size:13px;font-family:ui-monospace,Consolas,monospace;box-sizing:border-box;resize:vertical;"></textarea>
+
         <button type="button" id="save-settings" style="width:auto;">Save settings</button>
         <p id="settings-msg" class="status" style="margin-top:10px;"></p>
     </div>
@@ -957,6 +973,30 @@
                         ? 'Leave blank to keep (' + (d.gitea_token_masked || '****') + ')'
                         : 'Paste Gitea personal access token';
                 }
+                window.__dbPasswordWasConfigured = !!d.db_password_configured;
+                window.__gitSshKeyWasConfigured = !!d.git_ssh_key_configured;
+                var dh = document.getElementById('set-db-host');
+                var dp = document.getElementById('set-db-port');
+                var ddb = document.getElementById('set-db-database');
+                var du = document.getElementById('set-db-user');
+                var dpw = document.getElementById('set-db-password');
+                if (dh) dh.value = d.db_host || '';
+                if (dp) dp.value = d.db_port != null ? String(d.db_port) : '';
+                if (ddb) ddb.value = d.db_database || '';
+                if (du) du.value = d.db_user || '';
+                if (dpw) {
+                    dpw.value = '';
+                    dpw.placeholder = d.db_password_configured
+                        ? 'Leave blank to keep (' + (d.db_password_masked || '****') + ')'
+                        : 'Database password';
+                }
+                var ssh = document.getElementById('set-git-ssh-key');
+                if (ssh) {
+                    ssh.value = '';
+                    ssh.placeholder = d.git_ssh_key_configured
+                        ? 'Leave blank to keep saved key; clear completely and save to remove'
+                        : 'Paste PEM private key (optional)';
+                }
                 if (msg) msg.textContent = '';
             } catch (e) {
                 if (msg) msg.textContent = 'Failed to load settings: ' + (e.message || String(e));
@@ -993,9 +1033,25 @@
                 ollama_servers: servers,
                 gitea_base_url: (document.getElementById('set-gitea-url') && document.getElementById('set-gitea-url').value || '').trim(),
                 timeouts: timeouts,
+                db_host: (document.getElementById('set-db-host') && document.getElementById('set-db-host').value || '').trim(),
+                db_database: (document.getElementById('set-db-database') && document.getElementById('set-db-database').value || '').trim(),
+                db_user: (document.getElementById('set-db-user') && document.getElementById('set-db-user').value || '').trim(),
             };
+            var dbPortEl = document.getElementById('set-db-port');
+            if (dbPortEl && String(dbPortEl.value || '').trim()) {
+                var pvn = parseInt(dbPortEl.value, 10);
+                if (!isNaN(pvn)) body.db_port = pvn;
+            } else {
+                body.db_port = null;
+            }
+            var dbPwEl = document.getElementById('set-db-password');
+            if (dbPwEl && dbPwEl.value.trim()) body.db_password = dbPwEl.value;
+            else if (window.__dbPasswordWasConfigured && dbPwEl && !dbPwEl.value.trim()) body.db_password = '';
             var tokEl = document.getElementById('set-gitea-token');
             if (tokEl && tokEl.value.trim()) body.gitea_token = tokEl.value;
+            var sshEl = document.getElementById('set-git-ssh-key');
+            if (sshEl && sshEl.value.trim()) body.git_ssh_private_key = sshEl.value;
+            else if (window.__gitSshKeyWasConfigured && sshEl && !sshEl.value.trim()) body.git_ssh_private_key = '';
             try {
                 var res = await fetch('/settings', {
                     method: 'POST',
@@ -1006,6 +1062,8 @@
                 if (!res.ok) throw new Error(d.error || res.statusText);
                 if (msg) msg.textContent = 'Saved. Reloading model list…';
                 if (tokEl) tokEl.value = '';
+                if (dbPwEl) dbPwEl.value = '';
+                if (sshEl) sshEl.value = '';
                 await refreshAll();
                 await loadSettingsForm();
                 if (msg) msg.textContent = 'Saved.';

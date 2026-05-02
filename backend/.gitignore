@@ -1,5 +1,9 @@
 # Paths are relative to backend/
 
+__pycache__/
+*.pyc
+*.pyo
+
 runtime_settings.json
 config.yaml
 config.local.yaml
