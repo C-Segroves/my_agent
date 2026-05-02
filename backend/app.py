@@ -29,6 +29,11 @@ from gitea_client import (
     list_repo_text_files,
     list_user_repos,
 )
+from document_processor import (
+    ingest_document_generic,
+    ingest_folder_generic,
+)
+from endpoint_pool import get_global_dispatcher
 
 app = Flask(__name__)
 CORS(app)
@@ -653,12 +658,50 @@ def ingest_gitea_repo_archive(
     if len(children) == 1 and children[0].is_dir():
         walk_root = children[0]
     label = f"gitea:{full_name}@{ref}"
-    ingest_directory(
-        str(walk_root),
-        model_name,
-        rag_source_type="gitea_repo",
-        rag_source_path=label,
-    )
+    
+    folder_content = {}
+    for root_dir, _, files in os.walk(walk_root):
+        for file in files:
+            if file.endswith((".py", ".js", ".ts", ".md", ".txt", ".html", ".css", ".sql")):
+                full_path = os.path.join(root_dir, file)
+                try:
+                    with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                        content = f.read()
+                    rel_path = os.path.relpath(full_path, walk_root).replace("\\", "/")
+                    folder_content[rel_path] = content
+                except Exception:
+                    pass
+    
+    dispatcher = get_global_dispatcher()
+    vec_endpoints = dispatcher.get_pool_endpoints("vectorization")
+    sum_endpoints = dispatcher.get_pool_endpoints("summarization")
+    
+    if not vec_endpoints:
+        vec_endpoints = [ollama_base()]
+    if not sum_endpoints:
+        sum_endpoints = [ollama_base()]
+    
+    vectorization_endpoint = vec_endpoints[0] if vec_endpoints else ollama_base()
+    summarization_endpoint = sum_endpoints[0] if sum_endpoints else ollama_base()
+    
+    mname = model_name or CONFIG["rag"]["default_ingest_model"]
+    
+    conn = get_db_connection()
+    try:
+        ingest_folder_generic(
+            folder_content,
+            "gitea_repo",
+            label,
+            vectorization_endpoint,
+            summarization_endpoint,
+            mname,
+            conn,
+        )
+        conn.close()
+    except Exception as e:
+        conn.close()
+        raise
+    
     return {"repo": full_name, "ref": ref, "extracted_to": str(walk_root)}
 
 
@@ -671,30 +714,41 @@ def ingest_gitea_single_file(
         raise ValueError("Configure Gitea URL and token in Settings")
     _, raw = fetch_file_raw(base, tok, full_name, filepath, ref)
     text = raw.decode("utf-8", errors="ignore")
-    mname = model_name or CONFIG["rag"]["default_ingest_model"]
-    content = text[:12000]
-    summary = generate_summary_with_llm(content, mname)
     label = f"gitea:{full_name}@{ref}"
+    
+    dispatcher = get_global_dispatcher()
+    vec_endpoints = dispatcher.get_pool_endpoints("vectorization")
+    sum_endpoints = dispatcher.get_pool_endpoints("summarization")
+    
+    if not vec_endpoints:
+        vec_endpoints = [ollama_base()]
+    if not sum_endpoints:
+        sum_endpoints = [ollama_base()]
+    
+    vectorization_endpoint = vec_endpoints[0] if vec_endpoints else ollama_base()
+    summarization_endpoint = sum_endpoints[0] if sum_endpoints else ollama_base()
+    
+    mname = model_name or CONFIG["rag"]["default_ingest_model"]
+    
     conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        INSERT INTO rag_documents (source_type, source_path, file_path, content_summary, full_content, metadata)
-        VALUES (%s, %s, %s, %s, %s, %s)
-        ON CONFLICT DO NOTHING
-        """,
-        (
+    try:
+        metadata = {"size": len(text)}
+        ingest_document_generic(
+            text,
             "gitea_file",
             label,
             filepath.replace("\\", "/"),
-            summary,
-            content[:5000],
-            json.dumps({"size": len(text)}),
-        ),
-    )
-    conn.commit()
-    cursor.close()
-    conn.close()
+            metadata,
+            vectorization_endpoint,
+            summarization_endpoint,
+            mname,
+            conn,
+        )
+        conn.close()
+    except Exception as e:
+        conn.close()
+        raise
+    
     return {"repo": full_name, "ref": ref, "path": filepath}
 
 
@@ -1319,6 +1373,99 @@ def ingest():
         else:
             ingest_directory(path, model_name)
         return jsonify({"status": "success", "message": f"Ingested {source_type}: {path}"})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/endpoint-pools", methods=["GET", "POST"])
+def endpoint_pools():
+    dispatcher = get_global_dispatcher()
+    
+    if request.method == "GET":
+        return jsonify({
+            "vectorization": dispatcher.get_pool_endpoints("vectorization"),
+            "summarization": dispatcher.get_pool_endpoints("summarization"),
+        })
+    
+    data = request.get_json() or {}
+    pool_type = data.get("pool_type")
+    endpoints = data.get("endpoints")
+    
+    if not pool_type or pool_type not in ["vectorization", "summarization"]:
+        return jsonify({"error": "pool_type must be 'vectorization' or 'summarization'"}), 400
+    
+    if not isinstance(endpoints, list):
+        return jsonify({"error": "endpoints must be a list of URLs"}), 400
+    
+    clean_endpoints = [str(e).strip().rstrip("/") for e in endpoints if str(e).strip()]
+    
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            "DELETE FROM endpoint_pools WHERE pool_type = %s",
+            (pool_type,)
+        )
+        
+        for endpoint_url in clean_endpoints:
+            cursor.execute(
+                """
+                INSERT INTO endpoint_pools (endpoint_url, pool_type)
+                VALUES (%s, %s)
+                """,
+                (endpoint_url, pool_type)
+            )
+        
+        conn.commit()
+        cursor.close()
+        conn.close()
+        
+        dispatcher.set_pool_endpoints(pool_type, clean_endpoints)
+        
+        return jsonify({
+            "status": "ok",
+            "pool_type": pool_type,
+            "endpoints": clean_endpoints,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/endpoint-pools/load", methods=["POST"])
+def load_endpoint_pools():
+    dispatcher = get_global_dispatcher()
+    
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            "SELECT endpoint_url, pool_type FROM endpoint_pools ORDER BY id"
+        )
+        rows = cursor.fetchall()
+        cursor.close()
+        conn.close()
+        
+        vec_endpoints = []
+        sum_endpoints = []
+        
+        for endpoint_url, pool_type in rows:
+            if pool_type == "vectorization":
+                vec_endpoints.append(endpoint_url)
+            elif pool_type == "summarization":
+                sum_endpoints.append(endpoint_url)
+        
+        if vec_endpoints:
+            dispatcher.set_pool_endpoints("vectorization", vec_endpoints)
+        if sum_endpoints:
+            dispatcher.set_pool_endpoints("summarization", sum_endpoints)
+        
+        return jsonify({
+            "status": "ok",
+            "vectorization": vec_endpoints,
+            "summarization": sum_endpoints,
+        })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

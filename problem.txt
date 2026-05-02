@@ -1,0 +1,29 @@
+For the following problem if UI elements are asked for, build them they are out of scope of testing. They will be tested manually by the user later.
+
+This project is meant to be a framework for a local AI agent that can operate on low level equipment on a LAN. Parts of the work flow require higher power llm models than others, so the user is currently allowed to specify which ollama router and model>
+
+Assume the DB meets the requirements for these updates, including having pgvector installed. Don't worry about any data in the current database, it will likely be wiped clean.
+
+All user choices in the following are made in the setup tab of the UI. For the current fuctions the user choses a endpoint and model combination. This will be true for this update, but multiple enpoints and models will be chosen for the pools. And for the vectorization only an enpoint will be chosen as a specific model will always be needed. 
+
+1. Create a new chunking and embedding pipeline. The scope of this problem is specifically Gitea but I want to re-use this later for other sources.
+ Create new generic ingestion methods for ingesting a folder and it's contents, and one for a single file.
+ Update ingest-gitea_repo_archive and ingest_gitea_single_file to wrap around and use these new generic functions.
+ The generic functions should handle a list of stings read from docs, or a single string.
+ The gitea specific ones should first read the doc(s) in the repo and handle it as a string in the generic functions.
+ Split each full text into 250-word chunks with 25-word overlap. Embed each chunk using the nomic-embed-text:latest model via the ollama /api/embeddings enpoint.
+ (User will select wich endpoints they have setup). Store chunks and their vectors in a new doc_chunks table using a vector column (pgvector). Create the table and any idexes in the new migration SQL file.
+ If a document is re-ingested delete the old rows and replace with the new.
+
+2. Add a summarize_document function that calls the existing summary function to produce a summary string for a full document. Store the summary in a new doc_summaries table with column id, rag_document_id, summary_text, and created_at. The summarization should be triggered at the ingest time. The backend must store the returned string as is; only validate it's a proper string that can be stored without error in the DB.
+
+3. Add a categorize_document function that, given a document summary, calls an ollama model with a prompt from a categorize.md that you create to return a single-word category tag. Before calling the model, fetch all existing category tags from the new table and include them in the prompt so the model can reuse one if appropriate. Store the result in a doc_summary_categories join table (summary_id, category_id). Validate that the model response is a single non-empty word containing only alphannumeric characters before storing. I don't care about the quality of the categorization right now, just that the backend sends the request to the model and it checks the response is a single-word and can be stored. Invlaid responses should return an error.
+
+4. Add an enpoint pool system. Create a new enpoint_pools table with column id, enpoint_url, and pool_type (enum: vectorization or summarization).
+ Add UI elements for the user to select which endpoint(s), they have already added for the app to use, should be used for each type of pool.
+ (don't test the UI, that is for the user to do). Create the proper routes on the backend to handle the user allocating the endpoints into the pools. Implement an async round-robin dispatcher that distributes the work across the pool members:
+ for each chunk/document to process, pick the next endpoint in rotation, send request, and track in app which ones are processing a task and which ones are now free because they have responded. 
+ The vectorization and embedding pool is seperate from the summarization pool. The embeddings should use the model above. But the endpoint should be chosen from the loaded enpoints by the user.
+ The summarization pool should also be chosen from the uploaded enpoints, but it should be also chosen with a given model like the other functions do in the existing code.
+
+5. Create a single .sql migration file in the project root alongside setup.sql. The Filename should start with the current datetime YYYY-MM-DD-hh-mm-ss and then 'pool update.sql'. It should contain all of the above new tables, and appropriate indicies.
